@@ -39,6 +39,13 @@ public interface EntityEvent extends TypedEvent, Comparable<EntityEvent> {
       return typeCompared;
     }
 
+    // type overrides (_type) should be applied before entity-specific overrides
+    boolean thisIsTypeOverride = EntityDataOverridesPath.isTypeOverride(identifier());
+    boolean otherIsTypeOverride = EntityDataOverridesPath.isTypeOverride(event.identifier());
+    if (thisIsTypeOverride != otherIsTypeOverride) {
+      return thisIsTypeOverride ? -1 : 1;
+    }
+
     return identifier().compareTo(event.identifier());
   }
 

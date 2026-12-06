@@ -65,6 +65,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -77,7 +78,9 @@ import org.slf4j.MDC;
 @SuppressWarnings({
   "PMD.GodClass",
   "PMD.AvoidCatchingGenericException",
-  "PMD.CouplingBetweenObjects"
+  "PMD.CouplingBetweenObjects",
+  "PMD.TooManyMethods",
+  "PMD.CyclomaticComplexity"
 })
 public class EntityDataStoreImpl extends AbstractMergeableKeyValueStore<EntityData>
     implements EntityDataStore<EntityData>, AppLifeCycle {
@@ -234,11 +237,7 @@ public class EntityDataStoreImpl extends AbstractMergeableKeyValueStore<EntityDa
     return partialData;
   }
 
-  @SuppressWarnings({
-    "PMD.CyclomaticComplexity",
-    "PMD.CognitiveComplexity",
-    "PMD.CollapsibleIfStatements"
-  })
+  @SuppressWarnings({"PMD.CyclomaticComplexity", "PMD.CognitiveComplexity"})
   private List<ReplayEvent> processEvent(ReplayEvent event) {
 
     if (valueEncoding.isEmpty(event.payload()) || !valueEncoding.isSupported(event.format())) {
@@ -276,16 +275,70 @@ public class EntityDataStoreImpl extends AbstractMergeableKeyValueStore<EntityDa
     EntityDataOverridesPath overridesPath =
         EntityDataOverridesPath.from(event.identifier(), entityFactories.getTypes());
 
+    if (overridesPath.isTypeOverride()) {
+      return processTypeOverride(event, overridesPath);
+    }
+
     Identifier cacheKey = overridesPath.asIdentifier();
 
     // override without matching entity
     if (!eventSourcing.has(cacheKey)) {
       if (LOGGER.isWarnEnabled()) {
         LOGGER.warn("Ignoring override '{}', no matching entity found", event.asPath());
-        return List.of();
       }
+      return List.of();
     }
 
+    return List.of(buildOverrideEvent(event, overridesPath, cacheKey));
+  }
+
+  private List<ReplayEvent> processTypeOverride(
+      ReplayEvent event, EntityDataOverridesPath overridesPath) {
+    List<Identifier> matchingEntities =
+        eventSourcing.getIdentifiers().stream()
+            .filter(entity -> isOfTypeAndGroups(entity, overridesPath))
+            .filter(entity -> event.entityFilter().map(f -> f.matches(entity)).orElse(true))
+            .collect(Collectors.toList());
+
+    if (matchingEntities.isEmpty()) {
+      // a reload of specific entities may legitimately not include any entity of this type
+      if (event.entityFilter().isEmpty() && LOGGER.isWarnEnabled()) {
+        LOGGER.warn(
+            "Ignoring type override '{}', no matching entities found for type '{}'",
+            event.asPath(),
+            overridesPath.getEntityType());
+      }
+      return List.of();
+    }
+
+    if (LOGGER.isDebugEnabled()) {
+      LOGGER.debug(
+          "Applying type override '{}' to {} entities of type '{}'",
+          event.asPath(),
+          matchingEntities.size(),
+          overridesPath.getEntityType());
+    }
+
+    return matchingEntities.stream()
+        .map(cacheKey -> buildOverrideEvent(event, overridesPath, cacheKey))
+        .collect(Collectors.toList());
+  }
+
+  // like defaults, a type override applies to its group and all child groups
+  private static boolean isOfTypeAndGroups(
+      Identifier entity, EntityDataOverridesPath overridesPath) {
+    List<String> path = entity.path();
+    if (path.isEmpty() || !path.get(path.size() - 1).equals(overridesPath.getEntityType())) {
+      return false;
+    }
+    List<String> entityGroups = path.subList(0, path.size() - 1);
+    List<String> groups = overridesPath.getGroups();
+    return entityGroups.size() >= groups.size()
+        && groups.equals(entityGroups.subList(0, groups.size()));
+  }
+
+  private ReplayEvent buildOverrideEvent(
+      ReplayEvent event, EntityDataOverridesPath overridesPath, Identifier cacheKey) {
     ImmutableReplayEvent.Builder builder =
         ImmutableReplayEvent.builder().from(event).identifier(cacheKey);
     if (!overridesPath.getKeyPath().isEmpty()) {
@@ -303,8 +356,7 @@ public class EntityDataStoreImpl extends AbstractMergeableKeyValueStore<EntityDa
         LogContext.error(LOGGER, e, "Deserialization error");
       }
     }
-
-    return List.of(builder.build());
+    return builder.build();
   }
 
   @Override

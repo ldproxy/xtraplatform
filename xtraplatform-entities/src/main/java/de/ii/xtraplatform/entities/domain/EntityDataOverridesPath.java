@@ -18,6 +18,8 @@ import org.immutables.value.Value;
 @Value.Modifiable
 public interface EntityDataOverridesPath {
 
+  String TYPE_OVERRIDE_ID = "_type";
+
   Splitter DOT_SPLITTER = Splitter.on('.');
 
   static EntityDataOverridesPath from(Identifier identifier, Set<String> entityTypes) {
@@ -60,6 +62,20 @@ public interface EntityDataOverridesPath {
   String getEntityId();
 
   List<String> getKeyPath();
+
+  default boolean isTypeOverride() {
+    return TYPE_OVERRIDE_ID.equals(getEntityId());
+  }
+
+  /** Type overrides may be addressed as {@code _type}, {@code _type.a.b} or {@code _type/a/b}. */
+  static boolean isTypeOverride(Identifier identifier) {
+    return isTypeOverrideSegment(identifier.id())
+        || identifier.path().stream().anyMatch(EntityDataOverridesPath::isTypeOverrideSegment);
+  }
+
+  static boolean isTypeOverrideSegment(String segment) {
+    return TYPE_OVERRIDE_ID.equals(segment) || segment.startsWith(TYPE_OVERRIDE_ID + ".");
+  }
 
   @Value.Lazy
   default Identifier asIdentifier() {
