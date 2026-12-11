@@ -35,6 +35,11 @@ public class OidcFallback implements Oidc {
   }
 
   @Override
+  public URI getIssuerUri() {
+    return null;
+  }
+
+  @Override
   public URI getLoginUri() {
     return null;
   }

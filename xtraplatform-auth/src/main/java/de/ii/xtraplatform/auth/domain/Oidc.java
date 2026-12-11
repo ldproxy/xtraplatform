@@ -18,6 +18,8 @@ public interface Oidc extends Volatile2 {
 
   String getConfigurationUri();
 
+  URI getIssuerUri();
+
   URI getLoginUri();
 
   URI getTokenUri();
