@@ -119,7 +119,7 @@ public class OidcEndpoint implements Endpoint, LoginHandler {
     ResponseBuilder response =
         Response.ok(
             new OidcView(
-                oidc.getConfigurationUri().replace("/.well-known/openid-configuration", ""),
+                oidc.getIssuerUri().toString(),
                 callbackUri.toString(),
                 redirect,
                 oidc.getClientId(),

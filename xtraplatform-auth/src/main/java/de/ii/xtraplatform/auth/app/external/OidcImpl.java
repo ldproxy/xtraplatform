@@ -9,6 +9,7 @@ package de.ii.xtraplatform.auth.app.external;
 
 import static de.ii.xtraplatform.base.domain.util.LambdaWithException.mayThrow;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -68,6 +69,9 @@ public class OidcImpl extends AbstractVolatile implements Oidc, AppLifeCycle, Si
   @Value.Style(builder = "new")
   @JsonDeserialize(builder = ImmutableOidcConfiguration.Builder.class)
   interface OidcConfiguration {
+    @JsonProperty("issuer")
+    URI getIssuerUri();
+
     @JsonProperty("authorization_endpoint")
     URI getAuthorizationEndpoint();
 
@@ -85,6 +89,13 @@ public class OidcImpl extends AbstractVolatile implements Oidc, AppLifeCycle, Si
 
     @JsonProperty("grant_types_supported")
     Set<String> getGrantTypes();
+
+    @Value.Lazy
+    @JsonIgnore
+    default Optional<URI> getOidcConfigurationURI() {
+      return Optional.ofNullable(getIssuerUri())
+          .map(uri -> uri.resolve("/.well-known/openid-configuration"));
+    }
   }
 
   @Value.Immutable
@@ -223,7 +234,15 @@ public class OidcImpl extends AbstractVolatile implements Oidc, AppLifeCycle, Si
 
   @Override
   public String getConfigurationUri() {
-    return authConfig.getOidc().map(AuthConfiguration.Oidc::getEndpoint).orElse(null);
+    return oidcConfiguration
+        .flatMap(OidcConfiguration::getOidcConfigurationURI)
+        .map(URI::toString)
+        .orElse(authConfig.getOidc().map(AuthConfiguration.Oidc::getEndpoint).orElse(null));
+  }
+
+  @Override
+  public URI getIssuerUri() {
+    return oidcConfiguration.map(OidcConfiguration::getIssuerUri).orElse(null);
   }
 
   @Override
