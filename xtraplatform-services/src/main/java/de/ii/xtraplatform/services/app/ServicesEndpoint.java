@@ -18,6 +18,7 @@ import de.ii.xtraplatform.services.domain.ServiceData;
 import de.ii.xtraplatform.services.domain.ServiceEndpoint;
 import de.ii.xtraplatform.services.domain.ServiceInjectableContext;
 import de.ii.xtraplatform.services.domain.ServiceListingProvider;
+import de.ii.xtraplatform.services.domain.ServiceRootResourceProvider;
 import de.ii.xtraplatform.services.domain.ServicesContext;
 import de.ii.xtraplatform.web.domain.Endpoint;
 import de.ii.xtraplatform.web.domain.ForwardedUri;
@@ -32,6 +33,7 @@ import jakarta.inject.Singleton;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.NotAcceptableException;
 import jakarta.ws.rs.NotFoundException;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.PathParam;
@@ -40,6 +42,7 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.WebApplicationException;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
+import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
@@ -80,6 +83,7 @@ public class ServicesEndpoint implements Endpoint {
 
   private final Lazy<Set<ServiceEndpoint>> serviceResources;
   private final Lazy<Set<ServiceListingProvider>> serviceListingProviders;
+  private final Lazy<Set<ServiceRootResourceProvider>> serviceRootResourceProviders;
 
   @Inject
   public ServicesEndpoint(
@@ -89,7 +93,8 @@ public class ServicesEndpoint implements Endpoint {
       StaticResourceHandler staticResourceHandler,
       Lazy<Set<LoginHandler>> loginHandler,
       Lazy<Set<ServiceEndpoint>> serviceResources,
-      Lazy<Set<ServiceListingProvider>> serviceListingProviders) {
+      Lazy<Set<ServiceListingProvider>> serviceListingProviders,
+      Lazy<Set<ServiceRootResourceProvider>> serviceRootResourceProviders) {
     this.entityRegistry = entityRegistry;
     this.servicesContext = servicesContext;
     this.serviceContext = serviceContext;
@@ -97,6 +102,7 @@ public class ServicesEndpoint implements Endpoint {
     this.loginHandler = loginHandler;
     this.serviceResources = serviceResources;
     this.serviceListingProviders = serviceListingProviders;
+    this.serviceRootResourceProviders = serviceRootResourceProviders;
   }
 
   @GET
@@ -108,16 +114,25 @@ public class ServicesEndpoint implements Endpoint {
       @Context ContainerRequestContext containerRequestContext) {
     openLoggingContext(containerRequestContext);
 
-    List<ServiceData> services =
-        entityRegistry.getEntitiesForType(Service.class).stream()
-            .map(Service::getData)
-            // .filter(serviceData -> !serviceData.hasError())
-            .collect(Collectors.toList());
+    List<ServiceData> services = getServiceData();
 
-    MediaType mediaType = determineMediaType(f, containerRequestContext);
+    Set<ServiceListingProvider> providers = serviceListingProviders.get();
+
+    if (providers.isEmpty()) {
+      return Response.ok().entity(services).build();
+    }
+
+    MediaType mediaType =
+        selectMediaType(
+                f,
+                containerRequestContext.getMediaType(),
+                containerRequestContext.getAcceptableMediaTypes(),
+                containerRequestContext.getHeaderString(HttpHeaders.USER_AGENT),
+                providers.stream().map(ServiceListingProvider::getMediaType).toList())
+            .orElseThrow(NotAcceptableException::new);
 
     Optional<ServiceListingProvider> provider =
-        serviceListingProviders.get().stream()
+        providers.stream()
             .filter(
                 serviceListingProvider ->
                     Objects.equals(mediaType, serviceListingProvider.getMediaType()))
@@ -126,21 +141,98 @@ public class ServicesEndpoint implements Endpoint {
     if (provider.isPresent()) {
       Optional<Principal> user =
           Optional.ofNullable(containerRequestContext.getSecurityContext().getUserPrincipal());
-      URICustomizer uriCustomizer =
-          ForwardedUri.from(containerRequestContext, servicesContext)
-              .clearParameters()
-              .ensureNoTrailingSlash();
-      Map<String, String> queryParameters =
-          containerRequestContext.getUriInfo().getQueryParameters().entrySet().stream()
-              .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().get(0)));
 
       try (Response serviceListing =
-          provider.get().getServiceListing(services, uriCustomizer, queryParameters, user)) {
-        return Response.ok().entity(serviceListing.getEntity()).type(mediaType).build();
+          provider
+              .get()
+              .getServiceListing(
+                  services,
+                  getRootUri(containerRequestContext),
+                  getQueryParameters(containerRequestContext),
+                  user)) {
+        return Response.fromResponse(serviceListing)
+            .type(mediaType)
+            .header(HttpHeaders.VARY, HttpHeaders.ACCEPT)
+            .build();
       }
     }
 
     return Response.ok().entity(services).build();
+  }
+
+  @GET
+  @Path(ServiceRootResourceProvider.ROBOTS_TXT)
+  @Produces(MediaType.WILDCARD)
+  public Response getRobotsTxt(@Context ContainerRequestContext containerRequestContext) {
+    return getRootResource(ServiceRootResourceProvider.ROBOTS_TXT, containerRequestContext);
+  }
+
+  @GET
+  @Path(ServiceRootResourceProvider.LLMS_TXT)
+  @Produces(MediaType.WILDCARD)
+  public Response getLlmsTxt(@Context ContainerRequestContext containerRequestContext) {
+    return getRootResource(ServiceRootResourceProvider.LLMS_TXT, containerRequestContext);
+  }
+
+  @GET
+  @Path(ServiceRootResourceProvider.SITEMAP_XML)
+  @Produces(MediaType.WILDCARD)
+  public Response getSitemapXml(@Context ContainerRequestContext containerRequestContext) {
+    return getRootResource(ServiceRootResourceProvider.SITEMAP_XML, containerRequestContext);
+  }
+
+  @GET
+  @Path(ServiceRootResourceProvider.WELL_KNOWN + "/{path: .+}")
+  @Produces(MediaType.WILDCARD)
+  public Response getWellKnownResource(
+      @PathParam("path") String path, @Context ContainerRequestContext containerRequestContext) {
+    return getRootResource(
+        ServiceRootResourceProvider.WELL_KNOWN + "/" + path, containerRequestContext);
+  }
+
+  private Response getRootResource(String path, ContainerRequestContext containerRequestContext) {
+    openLoggingContext(containerRequestContext);
+
+    ServiceRootResourceProvider provider =
+        serviceRootResourceProviders.get().stream()
+            .filter(candidate -> Objects.equals(candidate.getPath(), path))
+            .findFirst()
+            .orElseThrow(NotFoundException::new);
+
+    return provider
+        .getResource(
+            getServiceData(),
+            toRootUri(getRootUri(containerRequestContext), path),
+            getQueryParameters(containerRequestContext))
+        .orElseThrow(NotFoundException::new);
+  }
+
+  /** The request URI of a root resource ends with its path, the provider gets the root URI. */
+  static URICustomizer toRootUri(URICustomizer requestUri, String path) {
+    return requestUri
+        .clearParameters()
+        .ensureNoTrailingSlash()
+        .removeLastPathSegments(path.split("/").length)
+        .ensureNoTrailingSlash();
+  }
+
+  private List<ServiceData> getServiceData() {
+    return entityRegistry.getEntitiesForType(Service.class).stream()
+        .map(Service::getData)
+        // .filter(serviceData -> !serviceData.hasError())
+        .collect(Collectors.toList());
+  }
+
+  private URICustomizer getRootUri(ContainerRequestContext containerRequestContext) {
+    return ForwardedUri.from(containerRequestContext, servicesContext)
+        .clearParameters()
+        .ensureNoTrailingSlash();
+  }
+
+  private static Map<String, String> getQueryParameters(
+      ContainerRequestContext containerRequestContext) {
+    return containerRequestContext.getUriInfo().getQueryParameters().entrySet().stream()
+        .collect(Collectors.toMap(Map.Entry::getKey, e -> e.getValue().get(0)));
   }
 
   @GET
@@ -324,25 +416,50 @@ public class ServicesEndpoint implements Endpoint {
     return Optional.of(servicesContext.getUri());
   }
 
-  private MediaType determineMediaType(String f, ContainerRequestContext containerRequestContext) {
+  /**
+   * Selects the media type of the service listing. The query parameter {@code f} takes precedence,
+   * then the acceptable media types in the order of their quality. A wildcard selects JSON, or HTML
+   * for the Google site verification. An empty result means that no available media type is
+   * acceptable.
+   */
+  static Optional<MediaType> selectMediaType(
+      String f,
+      MediaType requestMediaType,
+      List<MediaType> acceptableTypes,
+      String userAgent,
+      List<MediaType> availableTypes) {
     if (Objects.equals(f, "json")) {
-      return MediaType.APPLICATION_JSON_TYPE;
+      return Optional.of(MediaType.APPLICATION_JSON_TYPE);
     }
 
     if (Objects.equals(f, "html")) {
-      return MediaType.TEXT_HTML_TYPE;
+      return Optional.of(MediaType.TEXT_HTML_TYPE);
     }
 
-    if (Objects.nonNull(containerRequestContext.getMediaType())) {
-      return containerRequestContext.getMediaType();
+    if (Objects.nonNull(requestMediaType)) {
+      return Optional.of(requestMediaType);
     }
 
-    List<MediaType> acceptableTypes = containerRequestContext.getAcceptableMediaTypes();
-    if (!acceptableTypes.isEmpty() && !MediaType.WILDCARD_TYPE.equals(acceptableTypes.get(0))) {
-      return acceptableTypes.get(0);
+    if (acceptableTypes.isEmpty()) {
+      return Optional.of(defaultMediaType(userAgent));
     }
 
-    String userAgent = containerRequestContext.getHeaderString("user-agent");
+    for (MediaType acceptable : acceptableTypes) {
+      if (acceptable.isWildcardType() && acceptable.isWildcardSubtype()) {
+        return Optional.of(defaultMediaType(userAgent));
+      }
+
+      Optional<MediaType> match =
+          availableTypes.stream().filter(acceptable::isCompatible).findFirst();
+      if (match.isPresent()) {
+        return match;
+      }
+    }
+
+    return Optional.empty();
+  }
+
+  private static MediaType defaultMediaType(String userAgent) {
     if (Objects.nonNull(userAgent)
         && userAgent.toLowerCase(Locale.ROOT).contains("google-site-verification")) {
       return MediaType.TEXT_HTML_TYPE;
