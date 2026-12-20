@@ -50,6 +50,8 @@ import java.io.IOException;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.Principal;
+import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -116,7 +118,8 @@ public class ServicesEndpoint implements Endpoint {
 
     List<ServiceData> services = getServiceData();
 
-    Set<ServiceListingProvider> providers = serviceListingProviders.get();
+    List<ServiceListingProvider> providers =
+        serviceListingProviders.get().stream().filter(ServiceListingProvider::isEnabled).toList();
 
     if (providers.isEmpty()) {
       return Response.ok().entity(services).build();
@@ -128,7 +131,7 @@ public class ServicesEndpoint implements Endpoint {
                 containerRequestContext.getMediaType(),
                 containerRequestContext.getAcceptableMediaTypes(),
                 containerRequestContext.getHeaderString(HttpHeaders.USER_AGENT),
-                providers.stream().map(ServiceListingProvider::getMediaType).toList())
+                getFormats(providers))
             .orElseThrow(NotAcceptableException::new);
 
     Optional<ServiceListingProvider> provider =
@@ -417,6 +420,19 @@ public class ServicesEndpoint implements Endpoint {
   }
 
   /**
+   * The media types of the service listings by their value of the query parameter {@code f}; "json"
+   * and "html" select JSON and HTML unless a provider claims them.
+   */
+  static Map<String, MediaType> getFormats(Collection<ServiceListingProvider> providers) {
+    Map<String, MediaType> formats = new LinkedHashMap<>();
+    providers.forEach(
+        provider -> formats.putIfAbsent(provider.getFormatParameter(), provider.getMediaType()));
+    formats.putIfAbsent("json", MediaType.APPLICATION_JSON_TYPE);
+    formats.putIfAbsent("html", MediaType.TEXT_HTML_TYPE);
+    return formats;
+  }
+
+  /**
    * Selects the media type of the service listing. The query parameter {@code f} takes precedence,
    * then the acceptable media types in the order of their quality. A wildcard selects JSON, or HTML
    * for the Google site verification. An empty result means that no available media type is
@@ -427,13 +443,9 @@ public class ServicesEndpoint implements Endpoint {
       MediaType requestMediaType,
       List<MediaType> acceptableTypes,
       String userAgent,
-      List<MediaType> availableTypes) {
-    if (Objects.equals(f, "json")) {
-      return Optional.of(MediaType.APPLICATION_JSON_TYPE);
-    }
-
-    if (Objects.equals(f, "html")) {
-      return Optional.of(MediaType.TEXT_HTML_TYPE);
+      Map<String, MediaType> formats) {
+    if (Objects.nonNull(f) && formats.containsKey(f)) {
+      return Optional.of(formats.get(f));
     }
 
     if (Objects.nonNull(requestMediaType)) {
@@ -450,7 +462,7 @@ public class ServicesEndpoint implements Endpoint {
       }
 
       Optional<MediaType> match =
-          availableTypes.stream().filter(acceptable::isCompatible).findFirst();
+          formats.values().stream().filter(acceptable::isCompatible).findFirst();
       if (match.isPresent()) {
         return match;
       }
