@@ -178,7 +178,10 @@ public final class MapSubtractor {
                                   ((Map<String, Object>) item).get(listEntryKey)))
                   .findFirst();
 
-          if (leftMatch.isPresent()) {
+          // the match may already have been replaced if the right side repeats the entry key
+          int index = leftMatch.map(diff::indexOf).orElse(-1);
+
+          if (index > -1) {
             Map<String, Object> subtracted =
                 subtract(
                     (Map<String, Object>) leftMatch.get(),
@@ -186,14 +189,11 @@ public final class MapSubtractor {
                     ImmutableList.<String>builder().addAll(ignoreKeys).add(listEntryKey).build(),
                     Map.of(),
                     keepIndexes);
+            boolean onlyEntryKeyLeft =
+                subtracted.size() == 1 && subtracted.containsKey(listEntryKey);
 
-            // ignore entries that only have key
-            if (subtracted.size() == 1
-                && Objects.equals(subtracted.keySet().iterator().next(), listEntryKey)) {
-              diff.remove(leftMatch.get());
-            }
-
-            diff.set(diff.indexOf(leftMatch.get()), subtracted);
+            // null instead of remove, so indexOf stays valid for the other entries
+            diff.set(index, onlyEntryKeyLeft ? null : subtracted);
           }
         }
       }
