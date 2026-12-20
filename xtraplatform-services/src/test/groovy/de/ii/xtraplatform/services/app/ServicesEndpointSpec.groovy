@@ -1,7 +1,11 @@
 package de.ii.xtraplatform.services.app
 
+import de.ii.xtraplatform.services.domain.ServiceData
+import de.ii.xtraplatform.services.domain.ServiceListingProvider
 import de.ii.xtraplatform.web.domain.URICustomizer
 import jakarta.ws.rs.core.MediaType
+import jakarta.ws.rs.core.Response
+import java.security.Principal
 import spock.lang.Specification
 
 class ServicesEndpointSpec extends Specification {
@@ -23,7 +27,9 @@ class ServicesEndpointSpec extends Specification {
         'id is prefix of other segment'          | '/api/'   | '/foo/collections/foobar'  | 'foo'       || '/api/foo/v1/collections/foobar'
     }
 
-    static final List<MediaType> AVAILABLE = [MediaType.APPLICATION_JSON_TYPE, MediaType.TEXT_HTML_TYPE]
+    static final Map<String, MediaType> AVAILABLE = [json: MediaType.APPLICATION_JSON_TYPE, html: MediaType.TEXT_HTML_TYPE]
+
+    static final MediaType MARKDOWN = new MediaType('text', 'markdown', [charset: 'utf-8'])
 
     def 'service listing media type: #description'() {
         expect:
@@ -41,6 +47,42 @@ class ServicesEndpointSpec extends Specification {
         'subtype wildcard'                | null   | ['text/*']                                               | null                       || MediaType.TEXT_HTML_TYPE
         'unavailable type only'           | null   | ['text/markdown']                                        | null                       || null
         'f parameter wins'                | 'html' | ['application/json']                                     | null                       || MediaType.TEXT_HTML_TYPE
+        'unknown f parameter'             | 'md'   | ['application/json']                                     | null                       || MediaType.APPLICATION_JSON_TYPE
+    }
+
+    def 'service listing media type from provider formats: #description'() {
+        given:
+        Map<String, MediaType> formats = ServicesEndpoint.getFormats([provider(MediaType.TEXT_HTML_TYPE, null), provider(MARKDOWN, 'md')])
+
+        expect:
+        ServicesEndpoint.selectMediaType(f, null, accept.collect { MediaType.valueOf(it) }, null, formats) == Optional.ofNullable(expected)
+
+        where:
+        description               | f          | accept               || expected
+        'f of a provider'         | 'md'       | ['text/html']        || MARKDOWN
+        'default f of a provider' | 'html'     | ['application/json'] || MediaType.TEXT_HTML_TYPE
+        'json without provider'   | 'json'     | []                   || MediaType.APPLICATION_JSON_TYPE
+        'accept with parameter'   | null       | ['text/markdown']    || MARKDOWN
+        'subtype is not the f'    | 'markdown' | ['text/html']        || MediaType.TEXT_HTML_TYPE
+    }
+
+    static ServiceListingProvider provider(MediaType type, String formatParameter) {
+        new ServiceListingProvider() {
+            @Override
+            MediaType getMediaType() {
+                return type
+            }
+
+            @Override
+            String getFormatParameter() {
+                return formatParameter ?: type.getSubtype()
+            }
+
+            @Override
+            Response getServiceListing(List<ServiceData> services, URICustomizer uriCustomizer, Map<String, String> queryParameters, Optional<Principal> user) {
+                return Response.ok().build()
+            }
+        }
     }
 
     def 'root URI of root resource: #description'() {
