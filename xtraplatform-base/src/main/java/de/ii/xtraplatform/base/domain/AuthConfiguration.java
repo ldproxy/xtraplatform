@@ -21,6 +21,7 @@ import de.ii.xtraplatform.docs.DocVar;
 import io.dropwizard.util.Duration;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.immutables.value.Value;
 
 /**
@@ -201,8 +202,12 @@ public interface AuthConfiguration {
   @DocIgnore
   Optional<String> getPostProcessingEndpoint();
 
+  default Stream<AuthProvider> getActiveProviders() {
+    return getProviders().values().stream().filter(AuthProvider::getEnabled);
+  }
+
   default Optional<Oidc> getOidc() {
-    return getProviders().values().stream()
+    return getActiveProviders()
         .filter(authProvider -> authProvider instanceof IdentityProvider)
         .findFirst()
         .filter(authProvider -> authProvider.getType() == AuthProviderType.OIDC)
@@ -210,7 +215,7 @@ public interface AuthConfiguration {
   }
 
   default Optional<UserInfo> getUserInfo() {
-    return getProviders().values().stream()
+    return getActiveProviders()
         .filter(authProvider -> authProvider instanceof IdentityProvider)
         .findFirst()
         .filter(authProvider -> authProvider.getType() == AuthProviderType.USER_INFO)
@@ -218,7 +223,7 @@ public interface AuthConfiguration {
   }
 
   default Optional<Jwt> getJwt() {
-    return getProviders().values().stream()
+    return getActiveProviders()
         .filter(authProvider -> authProvider instanceof IdentityProvider)
         .findFirst()
         .filter(authProvider -> authProvider.getType() == AuthProviderType.JWT)
@@ -226,7 +231,7 @@ public interface AuthConfiguration {
   }
 
   default Optional<XacmlJson> getXacmlJson() {
-    return getProviders().values().stream()
+    return getActiveProviders()
         .filter(authProvider -> authProvider.getType() == AuthProviderType.XACML_JSON)
         .map(XacmlJson.class::cast)
         .findFirst();
@@ -516,6 +521,17 @@ public interface AuthConfiguration {
   })
   @FunctionalInterface
   interface AuthProvider {
+    /**
+     * @langEn Whether this provider is enabled or not. If disabled, it will be ignored.
+     * @langDe Ob dieser Provider aktiviert ist oder nicht. Wenn deaktiviert, wird er ignoriert.
+     * @since v4.10
+     * @default true
+     */
+    @Value.Default
+    default boolean getEnabled() {
+      return true;
+    }
+
     AuthProviderType getType();
   }
 
