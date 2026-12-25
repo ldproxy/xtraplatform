@@ -23,6 +23,19 @@ import java.util.Optional;
 public interface ServiceListingProvider {
   MediaType getMediaType();
 
+  /**
+   * The value of the query parameter {@code f} that selects this service listing, by default the
+   * subtype of the media type.
+   */
+  default String getFormatParameter() {
+    return getMediaType().getSubtype();
+  }
+
+  /** A disabled provider is not offered, the media type is then negotiated among the others. */
+  default boolean isEnabled() {
+    return true;
+  }
+
   Response getServiceListing(
       List<ServiceData> services,
       URICustomizer uriCustomizer,
