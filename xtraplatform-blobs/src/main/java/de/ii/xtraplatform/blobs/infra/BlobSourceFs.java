@@ -134,7 +134,8 @@ public class BlobSourceFs implements BlobSource, BlobWriter, BlobLocals {
             dir,
             maxDepth,
             (path1, basicFileAttributes) ->
-                (includes.isEmpty()
+                !AtomicFileWriter.isTemporary(path1)
+                    && (includes.isEmpty()
                         || includes.stream().anyMatch(include -> include.matches(path1)))
                     && excludes.stream().noneMatch(exclude -> exclude.matches(path1))
                     && matcher.test(
@@ -168,9 +169,8 @@ public class BlobSourceFs implements BlobSource, BlobWriter, BlobLocals {
 
       Files.createDirectories(filePath.getParent());
 
-      try (content;
-          OutputStream file = Files.newOutputStream(filePath)) {
-        content.transferTo(file);
+      try (content) {
+        AtomicFileWriter.write(filePath, content);
       }
     }
   }
